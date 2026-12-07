@@ -1,4 +1,5 @@
 //! On Android, initialization must be done before any verification is attempted.
+//! If it has not been, certificate verification fails with an error.
 //!
 //! <div class="warning">
 //! Some manual setup is required outside of cargo to use this crate on Android. In order to use
@@ -84,10 +85,13 @@ pub(super) struct GlobalContext {
     loader: Global<JClassLoader<'static>>,
 }
 
-fn global() -> &'static GlobalStorage {
-    GLOBAL
-        .get()
-        .expect("Expect rustls-platform-verifier to be initialized")
+fn global() -> Result<&'static GlobalStorage, Error> {
+    GLOBAL.get().ok_or(Error)
+}
+
+/// Return `true` if one of the `init_*` functions has been called.
+pub(crate) fn is_initialized() -> bool {
+    GLOBAL.get().is_some()
 }
 
 /// Initialize given a typical Android NDK [`Env`] and [`JObject`] context.
@@ -171,8 +175,8 @@ pub(super) struct Error;
 impl From<JNIError> for Error {
     #[track_caller]
     fn from(cause: JNIError) -> Self {
-        if let JNIError::JavaException = cause {
-            let _ = global()
+        if let (JNIError::JavaException, Some(global)) = (&cause, GLOBAL.get()) {
+            let _ = global
                 .vm()
                 .with_top_local_frame(|env| -> Result<(), JNIError> {
                     env.exception_describe();
@@ -211,7 +215,7 @@ pub(super) fn with_context<F, T: 'static>(f: F) -> Result<T, Error>
 where
     F: FnOnce(&mut LocalContext) -> Result<T, Error>,
 {
-    let global = global();
+    let global = global()?;
     // Use `attach_current_thread_for_scope()` to avoid permanently attaching any threads.
     // See https://github.com/rustls/rustls-platform-verifier/pull/185.
     global.vm().attach_current_thread_for_scope(|env| {

@@ -35,6 +35,9 @@ enum VerifierStatus {
 // official recommendation. See https://bugs.chromium.org/p/chromium/issues/detail?id=627154.
 const AUTH_TYPE: &str = "RSA";
 
+const NOT_INITIALIZED: &str = "rustls-platform-verifier was not initialized: call one of the \
+     `rustls_platform_verifier::android::init_*` functions before verifying certificates";
+
 /// A TLS certificate verifier that utilizes the Android platform verifier.
 #[derive(Debug)]
 pub struct Verifier {
@@ -47,6 +50,11 @@ pub struct Verifier {
 #[cfg(any(test, feature = "ffi-testing"))]
 impl Drop for Verifier {
     fn drop(&mut self) {
+        // The mock root store cannot have anything added without first initializating.
+        if !crate::android::is_initialized() {
+            return;
+        }
+
         with_context::<_, ()>(|cx| {
             let cert_verifier_class = CERT_VERIFIER_CLASS.get(cx)?;
             cx.env
@@ -95,6 +103,11 @@ impl Verifier {
         ocsp_response: Option<&[u8]>,
         now: pki_types::UnixTime,
     ) -> Result<(), TlsError> {
+        // Report a missing `init_*` call as an error rather than panicking.
+        if !crate::android::is_initialized() {
+            return Err(TlsError::General(String::from(NOT_INITIALIZED)));
+        }
+
         let certificate_chain = std::iter::once(end_entity)
             .chain(intermediates)
             .map(|cert| cert.as_ref())
@@ -336,5 +349,31 @@ impl ServerCertVerifier for Verifier {
         self.crypto_provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Unit tests run as a native executable with no Java VM; the verifier is never initialized.
+    #[test]
+    fn uninitialized_verification_returns_error() {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let verifier =
+            Verifier::new(provider).expect("construction does not require initialization");
+
+        let result = verifier.verify_server_cert(
+            &pki_types::CertificateDer::from(Vec::new()),
+            &[],
+            &pki_types::ServerName::try_from("example.com").unwrap(),
+            &[],
+            pki_types::UnixTime::now(),
+        );
+
+        match result {
+            Err(TlsError::General(msg)) => assert_eq!(msg, NOT_INITIALIZED),
+            other => panic!("unexpected result: {other:?}"),
+        }
     }
 }
