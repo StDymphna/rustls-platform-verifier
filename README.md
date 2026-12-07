@@ -309,6 +309,17 @@ the Android environment, you can alternatively use `init_with_runtime`. This fun
 a `&'static` reference to something that implements the `android::Runtime` trait, which the
 crate then uses to obtain the access when required to the JVM.
 
+#### Native executables (e.g. Termux)
+
+Executables that run directly on Android rather than inside an app or with the Android runtime (such as within Termux)
+have no Android runtime to initialize this crate with, and need no setup. In them, the crate
+verifies certificates the way it does on Linux: it loads the system CA bundle with
+[rustls-native-certs] and [openssl-probe] (which know Termux's bundle and honor
+`SSL_CERT_FILE` and `SSL_CERT_DIR`) and checks certificates with webpki.
+
+Apps always use the Android verifier: if an app hasn't called one of the
+`init_*` functions, verification fails with an error rather than falling back to other roots.
+
 ## Credits
 Made with ❤️ by the [1Password](https://1password.com/) and `rustls` teams. Portions of the Android and Windows verifier
 implementations were adapted and referenced from Chromium's previous verifier implementations as well.

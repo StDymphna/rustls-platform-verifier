@@ -1,6 +1,10 @@
 //! On Android, initialization must be done before any verification is attempted.
 //! If it has not been, certificate verification fails with an error.
 //!
+//! Native executables do not have the Android runtime and cannot be
+//! initialized. In them, this crate verifies certificates with the system's root
+//! certificates instead, as on Linux, and needs no setup.
+//!
 //! <div class="warning">
 //! Some manual setup is required outside of cargo to use this crate on Android. In order to use
 //! Android’s certificate verifier, the crate needs to call into the JVM. A small Kotlin component
@@ -24,6 +28,8 @@ use jni::errors::Error as JNIError;
 use jni::objects::{Global, JClass, JClassLoader, JObject};
 use jni::strings::JNIStr;
 use jni::{jni_sig, jni_str, Env, JavaVM};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::sync::OnceLock;
 
 static GLOBAL: OnceLock<GlobalStorage> = OnceLock::new();
@@ -92,6 +98,44 @@ fn global() -> Result<&'static GlobalStorage, Error> {
 /// Return `true` if one of the `init_*` functions has been called.
 pub(crate) fn is_initialized() -> bool {
     GLOBAL.get().is_some()
+}
+
+/// Path suffix of the Android framework's native runtime library.
+const ANDROID_RUNTIME_LIBRARY: &[u8] = b"/libandroid_runtime.so";
+
+/// Return `true` if this process is an Android app, meaning one of the `init_*` functions
+/// can be called in it, and `false` for a native executable.
+///
+/// Every app process is forked from the zygote (`app_process`), which links the Android
+/// runtime library, so, that library is always mapped into an app. This reads
+/// `/proc/self/maps` instead of asking the dynamic linker: `dlopen` (even with
+/// `RTLD_NOLOAD`) only finds libraries in the caller's linker namespace, and an app's
+/// namespace does not include the runtime library. The kernel's view also includes libraries
+/// loaded on the host side of a native bridge, such as an ARM app running on x86.
+///
+/// If the check fails, the process is assumed to be an app, so that a failure results in an
+/// error rather than silently using another root store.
+pub(crate) fn is_app_process() -> bool {
+    let maps = match File::open("/proc/self/maps") {
+        Ok(file) => BufReader::new(file),
+        Err(e) => {
+            log::debug!("failed to open /proc/self/maps, assuming an app process: {e}");
+            return true;
+        }
+    };
+
+    for line in maps.split(b'\n') {
+        match line {
+            Ok(line) if line.ends_with(ANDROID_RUNTIME_LIBRARY) => return true,
+            Ok(_) => {}
+            Err(e) => {
+                log::debug!("failed to read /proc/self/maps, assuming an app process: {e}");
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 /// Initialize given a typical Android NDK [`Env`] and [`JObject`] context.

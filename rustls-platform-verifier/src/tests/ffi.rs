@@ -48,6 +48,8 @@ mod android {
                             .with_max_level(log::Level::Trace.to_level_filter())
                             .with_filter(log_filter),
                     );
+                    // Make sure the app is never mistaken for a native executable.
+                    assert!(crate::android::is_app_process());
                     crate::android::init_with_env(env, cx).unwrap();
                 });
 
